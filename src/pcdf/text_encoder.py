@@ -124,6 +124,25 @@ class CLIPTextEncoder:
                 out = torch.nn.functional.linear(out, self.proj_weight)
         return out.float()
 
+    @torch.no_grad()
+    def encode_token_mean(self, texts: list[str]) -> torch.Tensor:
+        """属性值文本的 token 均值特征 ``(B, 512)``。
+
+        整句池化会被模板词（"An aerial image, at a altitude of ..."）主导，
+        六个属性的余弦高达 0.89–0.91；只对属性值本身的 token 求均值，
+        余弦降到 0.73，门控/引导才分得开属性。
+        """
+        if not texts:
+            return torch.zeros(0, self.hidden_size, device=self.device)
+        tokens = self.tokenizer(texts, **self._tokenizer_kwargs).to(self.device)
+        with torch.autocast(device_type=self.device.type, enabled=False):
+            hidden = self.model(**tokens).last_hidden_state.float()
+        mask = tokens["attention_mask"].bool()
+        ids = tokens["input_ids"]
+        mask = mask & (ids != self.tokenizer.bos_token_id) & (ids != self.tokenizer.eos_token_id)
+        weights = mask.unsqueeze(-1).float()
+        return (hidden * weights).sum(1) / weights.sum(1).clamp_min(1)
+
     def train(self, mode: bool = True) -> "CLIPTextEncoder":  # pragma: no cover
         """保持冻结编码器处于 eval，避免误切到训练模式。"""
         self.model.train(mode)
@@ -141,6 +160,7 @@ class PromptEmbeddingCache:
         self.encoder = encoder
         self.max_size = int(max_size)
         self._cache: OrderedDict[str, torch.Tensor] = OrderedDict()
+        self._token_cache: OrderedDict[str, torch.Tensor] = OrderedDict()
 
     def __len__(self) -> int:
         return len(self._cache)
@@ -163,6 +183,23 @@ class PromptEmbeddingCache:
                     self._cache.popitem(last=False)
         stacked = torch.stack([self._cache[t] for t in texts], dim=0)
         return stacked.to(self.encoder.device, non_blocking=True)
+
+    @torch.no_grad()
+    def encode_value_tokens(self, table: ConditionTable, ids: torch.Tensor) -> torch.Tensor:
+        """``(B, N, 512)``：六个属性值文本的 token 均值特征。"""
+        ids_cpu = ids.detach().to("cpu").tolist()
+        n_attrs = len(table.specs)
+        texts = [table.block_text(i, int(row[i])) for row in ids_cpu for i in range(n_attrs)]
+        unique = list(dict.fromkeys(texts))
+        missing = [t for t in unique if t not in self._token_cache]
+        if missing:
+            emb = self.encoder.encode_token_mean(missing).detach().to("cpu", dtype=torch.float32)
+            for text, vec in zip(missing, emb):
+                self._token_cache[text] = vec
+                while len(self._token_cache) > self.max_size:
+                    self._token_cache.popitem(last=False)
+        stacked = torch.stack([self._token_cache[t] for t in texts], dim=0)
+        return stacked.to(self.encoder.device).view(len(ids_cpu), n_attrs, -1)
 
     def encode_blocks(self, table: ConditionTable, ids: torch.Tensor) -> torch.Tensor:
         """编码每个样本的六个单属性块，返回 ``(B, N, 512)``。

@@ -241,6 +241,10 @@ class ConditionTable:
     def prompt_from_ids(self, ids: Sequence[int], mask: Sequence[bool] | None = None) -> str:
         return self.compose(ids, mask)
 
+    def block_text(self, attr_idx: int, class_id: int) -> str:
+        """属性值文本（含前缀，不含主语），供 token 级文本特征使用。"""
+        return self._block(int(attr_idx), int(class_id))
+
     def block_prompt(self, attr_idx: int, class_id: int) -> str:
         """单属性提示，供 SCPL 的 straight-through 梯度路径使用。"""
         return f"{self.subject}, {self._block(attr_idx, int(class_id))}."

@@ -127,18 +127,18 @@ def test_aux_heads_use_reassigned_features(setup) -> None:
 def test_soft_gate_input_modes(setup) -> None:
     """Eq.10：投影只吃 F_s；guide_pool 保留 Fig.4 的三路输入作为可选档位。"""
     cfg, table, model = setup
-    # 配置默认（configs/pcdf.yaml）= guide
-    assert model.cdf.projections[0][0].in_features == cfg.model.guidance_dim
+    # 配置默认（configs/pcdf.yaml）= guide_pool（Fig.4 三路输入）
+    assert model.cdf.projections[0][0].in_features == (
+        cfg.model.guidance_dim + 2 * cfg.model.widths[0]
+    )
 
-    cfg_pool = load_config()
-    cfg_pool.model.cdf_input = "guide_pool"
-    pooled = PCDFNet(
-        cfg_pool.model, nc=cfg_pool.data.nc, table=table,
-        text_encoder=CLIPTextEncoder(cfg_pool.model.text_encoder, device="cpu"),
+    cfg_guide = load_config()
+    cfg_guide.model.cdf_input = "guide"
+    guide = PCDFNet(
+        cfg_guide.model, nc=cfg_guide.data.nc, table=table,
+        text_encoder=CLIPTextEncoder(cfg_guide.model.text_encoder, device="cpu"),
     )
-    assert pooled.cdf.projections[0][0].in_features == (
-        cfg_pool.model.guidance_dim + 2 * cfg_pool.model.widths[0]
-    )
+    assert guide.cdf.projections[0][0].in_features == cfg_guide.model.guidance_dim
 
 
 def test_neck_variants() -> None:

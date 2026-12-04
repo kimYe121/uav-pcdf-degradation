@@ -79,6 +79,12 @@ model:
   # CDF 投影输入：guide_pool = 条件引导 + 两模态池化特征（Fig.4 的三路箭头，
   # 提示词经此影响训练）；guide = 只吃引导（Eq.10 的字面简化，仅作消融）
   cdf_input: guide_pool
+  # 门控文本输入：block = 六个属性块逐块打分（实验）；pooled = 旧实现
+  gate_text: block
+  # 文本特征：value_tokens = 属性值 token 均值 + 掩码融合（实验）；prompt = 整句池化（旧）
+  text_mode: value_tokens
+  # CDF 投影隐藏层宽度；0 = 旧实现 max(C//4, 32)
+  cdf_hidden: 256
   gate_pool: max
   text_cache_size: 8192
 

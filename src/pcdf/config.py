@@ -192,6 +192,13 @@ class ModelConfig:
     # CDF 投影的输入：guide = 只吃条件引导（论文 Eq.10）；guide_pool = 引导 +
     # 两模态池化特征（Fig.4 箭头的读法，旧实现）。结构字段，必须随检查点走。
     cdf_input: str = "guide_pool"
+    # 门控的文本输入：pooled = 整句池化向量（旧实现）；block = 六个属性块逐块打分
+    gate_text: str = "pooled"
+    # 文本特征来源：prompt = 整句 CLIP 池化（论文 Eq.1-4 字面）；value_tokens =
+    # 六个属性值 token 均值 + 掩码融合（模板词会把属性差异稀释到 cos~0.9）
+    text_mode: str = "prompt"
+    # CDF 投影隐藏层宽度；0 = 旧实现 max(C//4, 32)
+    cdf_hidden: int = 0
     gate_pool: str = "max"
     text_cache_size: int = 8192
 
@@ -322,6 +329,12 @@ class Config:
             for value, axis in zip(data.imgsz, ("H", "W")):
                 if int(value) <= 0 or int(value) % 32 != 0:
                     problems.append(f"data.imgsz 的 {axis}={value} 必须是 32 的正整数倍")
+        if model.text_mode not in ("prompt", "value_tokens"):
+            problems.append(f"model.text_mode 只能是 prompt/value_tokens，当前 {model.text_mode!r}")
+        if model.gate_text not in ("pooled", "block"):
+            problems.append(f"model.gate_text 只能是 pooled/block，当前 {model.gate_text!r}")
+        if model.cdf_hidden < 0:
+            problems.append(f"model.cdf_hidden 不能为负，当前 {model.cdf_hidden}")
         if model.cdf_input not in ("guide", "guide_pool"):
             problems.append(
                 f"model.cdf_input 只能是 guide/guide_pool，当前 {model.cdf_input!r}"

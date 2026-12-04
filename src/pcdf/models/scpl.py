@@ -45,21 +45,32 @@ class SCPL(nn.Module):
         tau: float = 0.15,
         pool: str = "max",
         cache_size: int = 8192,
+        gate_text: str = "pooled",
+        text_mode: str = "prompt",
     ) -> None:
         super().__init__()
         self.table = table
         self.pool = pool
+        self.text_mode = text_mode
         self.gate = SCPLGate(
             feat_dim=feat_dim,
             text_dim=text_dim,
             n_attrs=table.n_attributes,
             hidden=hidden,
             tau=tau,
+            text_mode=gate_text,
         )
         self.cache = PromptEmbeddingCache(text_encoder, max_size=cache_size)
         self.text_dim = text_dim
         # 是否启用 straight-through 的软梯度路径；阶段 2 冻结门控后关闭。
         self.soft_gradient = True
+        # token 级文本路径：六个属性值 token 特征的掩码融合
+        if text_mode == "value_tokens":
+            self.value_fuse = nn.Sequential(
+                nn.Linear(table.n_attributes * text_dim, text_dim),
+                nn.GELU(),
+                nn.Linear(text_dim, text_dim),
+            )
 
     def _pool(self, x: Tensor) -> Tensor:
         """按论文式 2 的 ``Pool`` 做全局池化，默认 max。"""
@@ -76,11 +87,36 @@ class SCPL(nn.Module):
     ) -> dict[str, Tensor]:
         """``feat_*`` 为 P5 特征图，``ids`` 为 ``(B, N)`` 条件 id。"""
         ids_list = ids.detach().to("cpu").tolist()
+
+        if self.text_mode == "value_tokens":
+            blocks = self.cache.encode_value_tokens(self.table, ids)  # (B, N, D)
+            mask_ste, mask_hard, probs = self.gate(
+                self._pool(feat_rgb), self._pool(feat_ir), blocks.mean(dim=1),
+                force_all=force_all, blocks=blocks,
+            )
+            hard_w = mask_hard.detach().unsqueeze(-1)
+            ft_hard = self.value_fuse((blocks * hard_w).flatten(1))
+            if self.soft_gradient and not force_all:
+                soft = self.value_fuse((blocks * probs.unsqueeze(-1)).flatten(1))
+                ft_ste = ft_hard + (soft - soft.detach())
+            else:
+                ft_ste = ft_hard
+            return {
+                "ft": ft_hard,
+                "ft_ste": ft_ste,
+                "gate_probs": probs,
+                "gate_mask": mask_hard,
+                "kept": mask_hard.sum(dim=1),
+            }
+
         prompts = [self.table.prompt_from_ids(row) for row in ids_list]
         init_embedding = self.cache.encode(prompts)
 
+        need_blocks = self.gate.text_mode == "block" or (self.soft_gradient and not force_all)
+        blocks = self.cache.encode_blocks(self.table, ids) if need_blocks else None
         mask_ste, mask_hard, probs = self.gate(
-            self._pool(feat_rgb), self._pool(feat_ir), init_embedding, force_all=force_all
+            self._pool(feat_rgb), self._pool(feat_ir), init_embedding,
+            force_all=force_all, blocks=blocks,
         )
 
         # 硬掩码决定实际送入 CLIP 的句子。
@@ -92,7 +128,7 @@ class SCPL(nn.Module):
 
         # straight-through：前向值是硬提示的嵌入，梯度通过软属性混合传回 Fc。
         if self.soft_gradient and not force_all:
-            blocks = self.cache.encode_blocks(self.table, ids)  # (B, N, text_dim)
+            assert blocks is not None
             ft_soft = (probs.unsqueeze(-1) * blocks).sum(dim=1)
             ft_ste = ft_hard + (ft_soft - ft_soft.detach())
         else:

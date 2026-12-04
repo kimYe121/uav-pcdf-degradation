@@ -50,15 +50,25 @@ class SCPLGate(nn.Module):
         n_attrs: int,
         hidden: int = 256,
         tau: float = 0.15,
+        text_mode: str = "pooled",
     ) -> None:
         super().__init__()
         self.tau = float(tau)
-        # 输入维度 = 两模态池化特征 + 初始提示嵌入
-        self.mlp = nn.Sequential(
-            nn.Linear(feat_dim * 2 + text_dim, hidden),
-            nn.GELU(),
-            nn.Linear(hidden, n_attrs),
-        )
+        self.text_mode = text_mode
+        if text_mode == "pooled":
+            # 旧实现：整句提示嵌入 + 两模态池化 -> 六个概率
+            self.mlp = nn.Sequential(
+                nn.Linear(feat_dim * 2 + text_dim, hidden),
+                nn.GELU(),
+                nn.Linear(hidden, n_attrs),
+            )
+        else:
+            # 逐属性：每个属性块单独与该图的两个池化特征打分
+            self.mlp = nn.Sequential(
+                nn.Linear(feat_dim * 2 + text_dim, hidden),
+                nn.GELU(),
+                nn.Linear(hidden, 1),
+            )
 
     def forward(
         self,
@@ -66,9 +76,18 @@ class SCPLGate(nn.Module):
         pool_ir: Tensor,
         init_embedding: Tensor,
         force_all: bool = False,
+        blocks: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor]:
         """返回 ``(straight-through 掩码, 硬掩码, 属性概率)``。"""
-        logits = self.mlp(torch.cat([pool_rgb, pool_ir, init_embedding], dim=1))
+        if self.text_mode == "pooled":
+            logits = self.mlp(torch.cat([pool_rgb, pool_ir, init_embedding], dim=1))
+        else:
+            if blocks is None:
+                raise ValueError("gate_text=block 时需要属性块嵌入")
+            b, n = blocks.shape[:2]
+            ctx = torch.cat([pool_rgb, pool_ir], dim=1)
+            ctx = ctx[:, None, :].expand(b, n, ctx.shape[1])
+            logits = self.mlp(torch.cat([ctx, blocks], dim=2)).squeeze(-1)
         probs = logits.softmax(dim=-1)
         if force_all:
             hard = torch.ones_like(probs)
@@ -102,19 +121,20 @@ class ChannelNormSoftGate(nn.Module):
     """
 
     def __init__(
-        self, guidance_dim: int, channels: tuple[int, int, int], mode: str = "guide_pool"
+        self, guidance_dim: int, channels: tuple[int, int, int], mode: str = "guide_pool",
+        hidden: int = 0,
     ) -> None:
         super().__init__()
         self.mode = mode
         self.projections = nn.ModuleList()
         for c in channels:
-            hidden = max(c // 4, 32)
+            h = hidden or max(c // 4, 32)
             in_dim = guidance_dim + 2 * c if mode == "guide_pool" else guidance_dim
             self.projections.append(
                 nn.Sequential(
-                    nn.Linear(in_dim, hidden),
+                    nn.Linear(in_dim, h),
                     nn.GELU(),
-                    nn.Linear(hidden, 2 * c),
+                    nn.Linear(h, 2 * c),
                 )
             )
 
